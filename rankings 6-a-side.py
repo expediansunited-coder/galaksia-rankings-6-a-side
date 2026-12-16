@@ -82,6 +82,8 @@ GITHUB_REPO_RAW_BASE = (
 )
 
 MANIFEST_FILE = os.path.join(OUTPUT_DIR, "ranking_groups_6aside.json")
+SNAPSHOT_DIR = os.path.join(SCRIPT_DIR, "data")
+RANKING_SNAPSHOT_FILE = os.path.join(SNAPSHOT_DIR, "ranking_snapshot_6aside.json")
 
 STORY_W = 1080
 STORY_H = 1920
@@ -154,6 +156,62 @@ def clean_text(text):
     cleaned = text.replace("\xa0", " ").replace("\n", " ").replace("\r", "")
     return re.sub(r"\s+", " ", cleaned).strip()
 
+def load_ranking_snapshot():
+    if not os.path.exists(RANKING_SNAPSHOT_FILE):
+        return {}
+
+    try:
+        with open(RANKING_SNAPSHOT_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception as e:
+        print(f"  Warning: could not load ranking snapshot: {e}")
+        return {}
+
+
+def save_ranking_snapshot(snapshot):
+    os.makedirs(SNAPSHOT_DIR, exist_ok=True)
+
+    with open(RANKING_SNAPSHOT_FILE, "w", encoding="utf-8") as f:
+        json.dump(snapshot, f, ensure_ascii=False, indent=2)
+
+
+def normalize_ranking_df_for_snapshot(df):
+    if df is None or df.empty:
+        return []
+
+    columns = [
+        "Position",
+        "Team",
+        "Matches Played",
+        "Wins",
+        "Draws",
+        "Losses",
+        "Score",
+        "Diff",
+        "Points",
+    ]
+
+    rows = []
+
+    for _, row in df.iterrows():
+        item = {}
+
+        for col in columns:
+            value = row.get(col, "")
+
+            if pd.isna(value):
+                value = ""
+
+            item[col] = str(value).strip()
+
+        rows.append(item)
+
+    return rows
+
+
+def ranking_group_changed(previous_snapshot, team, new_rows):
+    old_rows = previous_snapshot.get(team, {}).get("rows", [])
+    return old_rows != new_rows
 
 def scale_xy(x, y, w, h):
     return int(x * w / BASE_W), int(y * h / BASE_H)
@@ -1051,6 +1109,9 @@ def run_ranking_image_generator():
     )
 
     try:
+        previous_snapshot = load_ranking_snapshot()
+        new_snapshot = dict(previous_snapshot)
+
         generated = []
 
         for cfg in RANKING_CONFIGS:
@@ -1065,6 +1126,13 @@ def run_ranking_image_generator():
 
             if df.empty:
                 print(f"  Warning: No ranking data found for {cfg['team']}")
+                continue
+
+            # Compare current full ranking table with last saved snapshot.
+            new_rows = normalize_ranking_df_for_snapshot(df)
+
+            if not ranking_group_changed(previous_snapshot, cfg["team"], new_rows):
+                print(f"  No ranking changes for {cfg['team']} since last run - skipping ranking.")
                 continue
 
             logo_label = "PKFL" if cfg["source"] == "pkfl" else "PSMF"
@@ -1084,8 +1152,15 @@ def run_ranking_image_generator():
                 "story_path": story_path,
             })
 
+            new_snapshot[cfg["team"]] = {
+                "rows": new_rows,
+                "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+
             print(f"  ✓ Saved: {out_path}")
             print(f"  ✓ Saved story: {story_path}")
+
+        save_ranking_snapshot(new_snapshot)
 
         # Enforce exact posting order
         by_team = {g["team"]: g for g in generated}
@@ -1095,7 +1170,8 @@ def run_ranking_image_generator():
             json.dump(ordered, f, ensure_ascii=False, indent=2)
 
         print("\n" + "=" * 50)
-        print(f"[{time.strftime('%H:%M:%S')}] Generation complete. {len(ordered)} ranking image(s) ready.")
+        print(f"[{time.strftime('%H:%M:%S')}] Generation complete. {len(ordered)} changed ranking image(s) ready.")
+
         for g in ordered:
             print(f"  - {g['team']}: {g['path']}")
 
