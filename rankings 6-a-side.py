@@ -210,6 +210,9 @@ def normalize_ranking_df_for_snapshot(df):
 
 
 def ranking_group_changed(previous_snapshot, team, new_rows):
+    if team not in previous_snapshot:
+        return False
+
     old_rows = previous_snapshot.get(team, {}).get("rows", [])
     return old_rows != new_rows
 
@@ -1110,8 +1113,12 @@ def run_ranking_image_generator():
 
     try:
         previous_snapshot = load_ranking_snapshot()
+        snapshot_exists = bool(previous_snapshot)
         new_snapshot = dict(previous_snapshot)
-
+        
+        if not snapshot_exists:
+            print("No previous ranking snapshot found. Creating baseline only; no rankings will be posted.")
+        
         generated = []
 
         for cfg in RANKING_CONFIGS:
@@ -1131,6 +1138,14 @@ def run_ranking_image_generator():
             # Compare current full ranking table with last saved snapshot.
             new_rows = normalize_ranking_df_for_snapshot(df)
 
+            if not snapshot_exists:
+                new_snapshot[cfg["team"]] = {
+                    "rows": new_rows,
+                    "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                }
+                print(f"  Baseline saved for {cfg['team']} - not generating ranking.")
+                continue
+            
             if not ranking_group_changed(previous_snapshot, cfg["team"], new_rows):
                 print(f"  No ranking changes for {cfg['team']} since last run - skipping ranking.")
                 continue
